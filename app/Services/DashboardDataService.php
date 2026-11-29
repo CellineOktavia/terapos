@@ -19,6 +19,7 @@ class DashboardDataService
         $period = (string) ($request?->input('period') ?? 'month');
         $monthStart = $now->copy()->startOfMonth();
         $monthEnd = $now->copy()->endOfMonth();
+
         if ($request?->filled('start_date') && $request?->filled('end_date')) {
             $periodStart = Carbon::parse($request->input('start_date'))->startOfDay();
             $periodEnd = Carbon::parse($request->input('end_date'))->endOfDay();
@@ -57,12 +58,19 @@ class DashboardDataService
         if ($period === 'year') {
             $chartStart = $periodStart->copy();
             $chartDates = collect(range(1, 12))->map(fn (int $month) => $chartStart->copy()->month($month)->startOfMonth());
+
+            $monthExpr = DB::getDriverName() === 'sqlite'
+                ? "strftime('%m', tanggal)"
+                : "DATE_FORMAT(tanggal, '%m')";
+
             $salesRows = Penjualan::query()
                 ->whereBetween('tanggal', [$periodStart->toDateString(), $periodEnd->toDateString()])
-                ->selectRaw('strftime(\'%m\', tanggal) as period_key')
+                ->selectRaw("{$monthExpr} as period_key")
                 ->selectRaw('SUM(total - COALESCE((SELECT SUM(r.refund_amount) FROM penjualan_returns r WHERE r.penjualan_id = penjualans.id), 0)) as total')
-                ->groupByRaw('strftime(\'%m\', tanggal)')
-                ->get()->keyBy('period_key');
+                ->groupByRaw($monthExpr)
+                ->get()
+                ->keyBy('period_key');
+
             $salesChartLabels = $chartDates->map(fn (Carbon $date) => $date->locale('id')->translatedFormat('M'))->values();
             $salesChartValues = $chartDates->map(fn (Carbon $date) => (float) ($salesRows->get(str_pad((string) $date->month, 2, '0', STR_PAD_LEFT))->total ?? 0))->values();
         } else {
@@ -77,6 +85,7 @@ class DashboardDataService
 
         $topProducts = DB::table('detail_penjualans')
             ->join('products', 'detail_penjualans.product_id', '=', 'products.id')
+            ->join('penjualans', 'detail_penjualans.penjualan_id', '=', 'penjualans.id')
             ->select(
                 'products.id',
                 'products.nama_produk',
@@ -85,7 +94,6 @@ class DashboardDataService
             )
             ->where('products.aktif', true)
             ->whereBetween('penjualans.tanggal', [$periodStart->toDateString(), $periodEnd->toDateString()])
-            ->join('penjualans', 'detail_penjualans.penjualan_id', '=', 'penjualans.id')
             ->groupBy('products.id', 'products.nama_produk', 'products.satuan')
             ->orderByDesc('qty_terjual')
             ->orderBy('products.nama_produk')
